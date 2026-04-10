@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Vetratoria Station Log</title>
+    
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#1e40af">
+    
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+        body { font-family: 'Inter', sans-serif; background: #f1f5f9; user-select: none; }
+        .bg-glass { background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(10px); }
+        .danger-pulse { animation: danger 1.5s infinite; border: 3px solid #ef4444; }
+        @keyframes danger {
+            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+            70% { box-shadow: 0 0 0 15px rgba(239, 68, 68, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        const DB_NAME = "StationDahab_Final";
+        const DB_VERSION = 1;
+
+        // Помощник для времени
+        const getNow = () => new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        const getDate = () => new Date().toLocaleDateString();
+
+        const calculateDuration = (start, end) => {
+            if (!start || !end) return 0;
+            const [h1, m1] = start.split(':').map(Number);
+            const [h2, m2] = end.split(':').map(Number);
+            return (h2 * 60 + m2) - (h1 * 60 + m1);
+        };
+
+        // Инициализация базы данных
+        const initDB = () => {
+            return new Promise((resolve) => {
+                const request = indexedDB.open(DB_NAME, DB_VERSION);
+                request.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains('clients')) db.createObjectStore('clients', { keyPath: 'id', autoIncrement: true });
+                    if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'id', autoIncrement: true });
+                };
+                request.onsuccess = (e) => resolve(e.target.result);
+            });
+        };
+
+        const App = () => {
+            const [db, setDb] = useState(null);
+            const [view, setView] = useState('main'); // main, admin
+            const [clients, setClients] = useState([]);
+            const [sessions, setSessions] = useState([]);
+            const [search, setSearch] = useState("");
+            const [zone, setZone] = useState("Лагуна");
+            
+            // Админ-форма
+            const [form, setForm] = useState({ name: '', dob: '', note: '' });
+
+            useEffect(() => {
+                initDB().then(dbInst => {
+                    setDb(dbInst);
+                    refreshData(dbInst);
+                });
+                
+                // Windguru Widget
+                const script = document.createElement("script");
+                script.src = "https://www.windguru.cz/js/widget.php?s=12&m=100&uid=wg_fwdg_12_100_final&wj=ms&tj=c&waj=m&tij=cm&odh=0&doh=24&fhours=48&hrsm=2&vt=forecasts&lng=ru&p=WINDSPD,GUST,SMER,TMPE";
+                document.body.appendChild(script);
+            }, []);
+
+            const refreshData = (dbInst) => {
+                const tx = dbInst.transaction(['clients', 'sessions'], 'readonly');
+                tx.objectStore('clients').getAll().onsuccess = (e) => setClients(e.target.result);
+                tx.objectStore('sessions').getAll().onsuccess = (e) => setSessions(e.target.result);
+            };
+
+            const handleGoOut = (client) => {
+                const tx = db.transaction('sessions', 'readwrite');
+                tx.objectStore('sessions').add({
+                    clientId: client.id,
+                    name: client.name,
+                    zone: zone,
+                    date: getDate(),
+                    timeOut: getNow(),
+                    timeIn: null,
+                    duration: null
+                });
+                tx.oncomplete = () => { refreshData(db); setSearch(""); };
+            };
+
+            const handleReturn = (session) => {
+                const tx = db.transaction('sessions', 'readwrite');
+                const store = tx.objectStore('sessions');
+                const now = getNow();
+                const mins = calculateDuration(session.timeOut, now);
+                
+                session.timeIn = now;
+                session.duration = `${Math.floor(mins/60)}ч ${mins%60}м`;
+                
+                store.put(session);
+                tx.oncomplete = () => refreshData(db);
+            };
+
+            const addClient = () => {
+                if (!form.name) return;
+                const tx = db.transaction('clients', 'readwrite');
+                tx.objectStore('clients').add({ ...form, name: form.name.toUpperCase() });
+                tx.oncomplete = () => {
+                    refreshData(db);
+                    setForm({ name: '', dob: '', note: '' });
+                    alert("КЛИЕНТ ДОБАВЛЕН");
+                };
+            };
+
+            const exportCSV = () => {
+                const header = "Дата,Клиент,Выход,Возврат,Зона,Длительность\n";
+                const rows = sessions.map(s => `${s.date},${s.name},${s.timeOut},${s.timeIn || 'В МОРЕ'},${s.zone},${s.duration || '-'}`).join('\n');
+                const blob = new Blob(["\uFEFF" + header + rows], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = `report_${getDate()}.csv`;
+                link.click();
+            };
+
+            const onWater = sessions.filter(s => !s.timeIn);
+            const filtered = useMemo(() => {
+                if (search.length < 2) return [];
+                const activeIds = onWater.map(s => s.clientId);
+                return clients.filter(c => c.name.toLowerCase().includes(search.toLowerCase()) && !activeIds.includes(c.id));
+            }, [search, clients, onWater]);
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    {/* Top Bar */}
+                    <header className="bg-blue-800 text-white p-4 shadow-lg flex justify-between items-center sticky top-0 z-50">
+                        <div>
+                            <h1 className="text-xl font-black italic tracking-tighter uppercase">Vetratoria Dahab</h1>
+                            <p className="text-[10px] opacity-70 font-bold uppercase tracking-widest">Safety & Log System</p>
+                        </div>
+                        <button onClick={() => setView(view === 'main' ? 'admin' : 'main')} className="bg-white/20 px-4 py-2 rounded-xl font-bold text-sm">
+                            {view === 'main' ? '⚙️ ADMIN' : '🏠 HOME'}
+                        </button>
+                    </header>
+
+                    <main className="flex-grow p-4 lg:p-8">
+                        {view === 'main' ? (
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 max-w-7xl mx-auto">
+                                
+                                {/* LEFT: Action Area */}
+                                <div className="lg:col-span-7 space-y-6">
+                                    <div className="bg-white rounded-[2rem] p-6 shadow-xl border-b-4 border-blue-600">
+                                        <h2 className="text-lg font-bold mb-4 uppercase text-gray-400">Регистрация выхода</h2>
+                                        
+                                        <div className="flex gap-2 mb-6">
+                                            {['Лагуна', 'Спиди', 'Камикадзе'].map(z => (
+                                                <button key={z} onClick={() => setZone(z)} className={`flex-1 p-3 rounded-2xl font-black transition-all ${zone === z ? 'bg-blue-600 text-white shadow-lg scale-105' : 'bg-gray-100 text-gray-400'}`}>
+                                                    {z}
+                                                </button>
+                                            ))}
+                                        </div>
+
+                                        <input 
+                                            type="text" placeholder="Введите фамилию..."
+                                            className="w-full p-6 text-3xl border-4 border-gray-50 bg-gray-50 rounded-3xl focus:border-blue-400 focus:bg-white outline-none transition-all shadow-inner uppercase font-black"
+                                            value={search} onChange={(e) => setSearch(e.target.value)}
+                                        />
+
+                                        <div className="mt-4 space-y-2 max-h-[300px] overflow-y-auto p-1">
+                                            {filtered.map(c => (
+                                                <button key={c.id} onClick={() => handleGoOut(c)} className="w-full p-6 bg-blue-50 hover:bg-blue-600 hover:text-white rounded-2xl flex justify-between items-center transition-all group">
+                                                    <span className="text-xl font-black uppercase">{c.name}</span>
+                                                    <span className="bg-blue-600 text-white px-4 py-1 rounded-full text-xs group-hover:bg-white group-hover:text-blue-600 font-bold">ВЫЙТИ →</span>
+                                                </button>
+                                            ))}
+                                            {search.length >= 2 && filtered.length === 0 && <p className="text-center text-gray-400 py-4 font-bold">Клиент не найден или уже на воде</p>}
+                                        </div>
+                                    </div>
+
+                                    {/* Windguru */}
+                                    <div className="bg-white p-4 rounded-[2rem] shadow-lg overflow-hidden">
+                                        <div id="wg_fwdg_12_100_final"></div>
+                                    </div>
+                                </div>
+
+                                {/* RIGHT: On Water List */}
+                                <div className="lg:col-span-5">
+                                    <div className="bg-white rounded-[2.5rem] p-6 shadow-2xl border-t-8 border-orange-500 sticky top-24">
+                                        <div className="flex justify-between items-center mb-6">
+                                            <h2 className="text-xl font-black uppercase tracking-tight text-gray-700">Сейчас в море</h2>
+                                            <span className="bg-orange-500 text-white w-10 h-10 flex items-center justify-center rounded-full font-black">{onWater.length}</span>
+                                        </div>
+
+                                        <div className="space-y-4">
+                                            {onWater.map(s => {
+                                                const dur = calculateDuration(s.timeOut, getNow());
+                                                const isLate = dur > 120; // Опасность через 2 часа
+                                                return (
+                                                    <div key={s.id} className={`p-5 rounded-3xl flex justify-between items-center transition-all ${isLate ? 'danger-pulse bg-red-50' : 'bg-gray-50 border border-gray-100'}`}>
+                                                        <div className="flex-1">
+                                                            <div className="font-black text-gray-900 uppercase text-lg leading-none mb-1">{s.name}</div>
+                                                            <div className="flex gap-2 items-center">
+                                                                <span className="text-[10px] bg-blue-100 text-blue-700 px-2 py-0.5 rounded font-black uppercase">{s.zone}</span>
+                                                                <span className="text-xs font-bold text-gray-400 italic">c {s.timeOut}</span>
+                                                            </div>
+                                                        </div>
+                                                        <button onClick={() => handleReturn(s)} className="ml-4 bg-orange-500 text-white px-6 py-4 rounded-2xl font-black shadow-lg hover:bg-orange-600 active:scale-95 transition-all">
+                                                            ВЕРНУЛСЯ
+                                                        </button>
+                                                    </div>
+                                                );
+                                            })}
+                                            {onWater.length === 0 && (
+                                                <div className="text-center py-20">
+                                                    <div className="text-6xl mb-4 opacity-20">🏄‍♂️</div>
+                                                    <p className="text-gray-300 font-black uppercase tracking-widest text-sm">Все на берегу</p>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                            </div>
+                        ) : (
+                            <div className="max-w-4xl mx-auto space-y-8">
+                                <div className="bg-white p-8 rounded-[2rem] shadow-xl">
+                                    <h2 className="text-2xl font-black mb-6 text-blue-800 uppercase">Регистрация нового клиента</h2>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <input className="p-4 border-2 rounded-2xl outline-none focus:border-blue-500 font-bold" placeholder="ФАМИЛИЯ ИМЯ" value={form.name} onChange={e => setForm({...form, name: e.target.value})} />
+                                        <input className="p-4 border-2 rounded-2xl outline-none focus:border-blue-500 font-bold text-gray-400" type="date" value={form.dob} onChange={e => setForm({...form, dob: e.target.value})} />
+                                        <input className="p-4 border-2 rounded-2xl outline-none focus:border-blue-500 font-bold md:col-span-2" placeholder="ПРИМЕЧАНИЕ (например: свой стафф)" value={form.note} onChange={e => setForm({...form, note: e.target.value})} />
+                                        <button onClick={addClient} className="md:col-span-2 bg-green-600 text-white p-6 rounded-2xl font-black text-xl hover:bg-green-700 shadow-lg transition-all">СОХРАНИТЬ В БАЗУ</button>
+                                    </div>
+                                </div>
+
+                                <div className="bg-white p-8 rounded-[2rem] shadow-xl">
+                                    <div className="flex justify-between items-center mb-6">
+                                        <h2 className="text-2xl font-black text-gray-800 uppercase text-blue-800">Статистика и отчет</h2>
+                                        <button onClick={exportCSV} className="bg-blue-800 text-white px-6 py-3 rounded-xl font-bold shadow-lg flex items-center gap-2">
+                                            📥 EXPORT CSV (EXCEL)
+                                        </button>
+                                    </div>
+                                    <div className="text-gray-500 font-bold uppercase text-xs tracking-widest mb-4">Всего в базе: {clients.length} | Сессий всего: {sessions.length}</div>
+                                    
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-left">
+                                            <thead>
+                                                <tr className="border-b text-gray-400 uppercase text-[10px] tracking-widest">
+                                                    <th className="p-3">Клиент</th>
+                                                    <th className="p-3">Дата</th>
+                                                    <th className="p-3">Выход</th>
+                                                    <th className="p-3">Возврат</th>
+                                                    <th className="p-3 text-right">Время</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="text-sm font-bold">
+                                                {sessions.slice(-10).reverse().map(s => (
+                                                    <tr key={s.id} className="border-b">
+                                                        <td className="p-3 uppercase">{s.name}</td>
+                                                        <td className="p-3 text-gray-400">{s.date}</td>
+                                                        <td className="p-3">{s.timeOut}</td>
+                                                        <td className="p-3 text-gray-400">{s.timeIn || '...'}</td>
+                                                        <td className="p-3 text-right text-blue-600">{s.duration || '-'}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    <footer className="p-4 text-center text-[10px] text-gray-400 font-bold uppercase tracking-widest">
+                        Vetratoria Station Management • Offline First PWA • 2026
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
